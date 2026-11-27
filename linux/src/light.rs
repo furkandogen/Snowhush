@@ -98,6 +98,11 @@ print(lines.join("\n"));"#;
         return Vec::new();
     };
     let Ok(text) = reply.body().deserialize::<String>() else { return Vec::new() };
+    parse_backdrops(&text)
+}
+
+/// One display per line from the script above: x, y, plugin, image, colour, fill mode, width, height, tab separated.
+fn parse_backdrops(text: &str) -> Vec<(i32, i32, Backdrop, Option<Wallpaper>)> {
     text.lines()
         .filter_map(|line| {
             let mut parts = line.split('\t');
@@ -204,4 +209,43 @@ fn parse_color(text: &str) -> Option<[f32; 3]> {
     }
     let channels: Vec<f32> = text.split(',').filter_map(|part| part.trim().parse::<f32>().ok()).collect();
     (channels.len() >= 3).then(|| [channels[0] / 255.0, channels[1] / 255.0, channels[2] / 255.0])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn colours_as_plasma_writes_them() {
+        assert_eq!(parse_color("#0000ff"), Some([0.0, 0.0, 1.0]));
+        assert_eq!(parse_color("255, 0, 0"), Some([1.0, 0.0, 0.0]));
+        assert_eq!(parse_color("12"), None);
+    }
+
+    #[test]
+    fn colour_desktop_is_a_colour_backdrop() {
+        let found = parse_backdrops("0\t0\torg.kde.color\t\t#0000ff\t\t1920\t1080");
+        assert_eq!(found.len(), 1);
+        assert_eq!((found[0].0, found[0].1), (0, 0));
+        assert_eq!(found[0].2, Backdrop::Color([0.0, 0.0, 1.0]));
+        assert!(found[0].3.is_none());
+    }
+
+    #[test]
+    fn picture_desktop_keeps_its_file_and_layout() {
+        let picture = std::env::temp_dir().join(format!("snowhush-light-test-{}.png", std::process::id()));
+        std::fs::write(&picture, b"x").unwrap();
+        let line = format!("1920\t0\torg.kde.image\tfile://{}\t\t2\t1920\t1080", picture.display());
+        let found = parse_backdrops(&line);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].0, 1920);
+        assert!(matches!(&found[0].2, Backdrop::Picture(path, Some(_)) if *path == picture));
+        assert_eq!(found[0].3.as_ref().map(|wallpaper| wallpaper.placement), Some(Placement::Fill));
+        let _ = std::fs::remove_file(&picture);
+    }
+
+    #[test]
+    fn picture_that_is_gone_is_left_out() {
+        assert!(parse_backdrops("0\t0\torg.kde.image\tfile:///no/such/wallpaper.png\t\t0\t1920\t1080").is_empty());
+    }
 }

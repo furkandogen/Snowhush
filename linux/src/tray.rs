@@ -81,6 +81,7 @@ impl Tray {
 
     fn switch_modes(&mut self) {
         self.settings.save();
+        crate::mode_wallpaper::apply(self.settings.picked.mode);
         let calm = !prefs::animations_enabled();
         let _ = self.commands.send(Command::Mode { picked: self.settings.picked, calm });
     }

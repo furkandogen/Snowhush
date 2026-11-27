@@ -5,6 +5,7 @@ mod hyprland;
 mod kwin;
 mod light;
 mod log;
+mod mode_wallpaper;
 mod niri;
 mod picture;
 mod prefs;

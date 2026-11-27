@@ -299,7 +299,10 @@ fn hex_colour(text: &str) -> Option<[f32; 3]> {
 
 /// What `swww query` says each output shows: "DP-1: 1920x1080, scale: 1, currently displaying: image: /path".
 fn swww() -> Vec<(String, Wallpaper)> {
-    let Some(text) = run("swww", &["query"]) else { return Vec::new() };
+    run("swww", &["query"]).map(|text| parse_swww(&text)).unwrap_or_default()
+}
+
+fn parse_swww(text: &str) -> Vec<(String, Wallpaper)> {
     text.lines()
         .filter_map(|line| {
             let line = line.trim().trim_start_matches(':').trim();
@@ -312,7 +315,10 @@ fn swww() -> Vec<(String, Wallpaper)> {
 
 /// What hyprpaper says each output shows: "DP-1 = /path".
 fn hyprpaper() -> Vec<(String, Wallpaper)> {
-    let Some(text) = run("hyprctl", &["hyprpaper", "listactive"]) else { return Vec::new() };
+    run("hyprctl", &["hyprpaper", "listactive"]).map(|text| parse_hyprpaper(&text)).unwrap_or_default()
+}
+
+fn parse_hyprpaper(text: &str) -> Vec<(String, Wallpaper)> {
     text.lines()
         .filter_map(|line| {
             let (output, path) = line.split_once(" = ")?;
@@ -345,4 +351,112 @@ pub fn run(program: &str, arguments: &[&str]) -> Option<String> {
     let mut text = String::new();
     std::io::Read::read_to_string(&mut child.stdout.take()?, &mut text).ok()?;
     Some(text)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A file in a folder of this test run's own, named `name`.
+    fn in_temp(name: &str) -> PathBuf {
+        let folder = std::env::temp_dir().join(format!("snowhush-wallpaper-test-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        folder.join(name)
+    }
+
+    #[test]
+    fn plasma_fill_modes_map_to_placements() {
+        assert_eq!(Placement::plasma("0"), Placement::Stretch);
+        assert_eq!(Placement::plasma("1"), Placement::Fit);
+        assert_eq!(Placement::plasma("2"), Placement::Fill);
+        assert_eq!(Placement::plasma("4"), Placement::Tile);
+        assert_eq!(Placement::plasma(" 6 "), Placement::Center);
+        assert_eq!(Placement::plasma("junk"), Placement::Fill);
+    }
+
+    #[test]
+    fn placement_names_read_back() {
+        for placement in [Placement::Fill, Placement::Fit, Placement::Stretch, Placement::Center, Placement::Tile] {
+            assert_eq!(Placement::from_name(placement.name()), Some(placement));
+        }
+        assert_eq!(Placement::from_name("contain"), Some(Placement::Fit));
+        assert_eq!(Placement::from_name("nope"), None);
+    }
+
+    #[test]
+    fn hex_colours_without_or_with_hash() {
+        assert_eq!(hex_colour("#ff0000"), Some([1.0, 0.0, 0.0]));
+        assert_eq!(hex_colour("000000"), Some([0.0; 3]));
+        assert_eq!(hex_colour("#12"), None);
+    }
+
+    #[test]
+    fn swww_lines_name_output_and_picture() {
+        let picture = in_temp("swww.png");
+        std::fs::write(&picture, b"x").unwrap();
+        let text = format!(
+            "DP-1: 1920x1080, scale: 1, currently displaying: image: {}\nDP-2: 1x1, scale: 1, currently displaying: color: ff0000\n",
+            picture.display()
+        );
+        let found = parse_swww(&text);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].0, "DP-1");
+        assert_eq!(found[0].1.path, picture);
+        assert_eq!(found[0].1.placement, Placement::Fill);
+    }
+
+    #[test]
+    fn hyprpaper_modes_and_missing_files() {
+        let picture = in_temp("hyprpaper.png");
+        std::fs::write(&picture, b"x").unwrap();
+        let text = format!("DP-1 = contain:{p}\nDP-2 = tile:{p}\nDP-3 = {p}\nDP-4 = /no/such/file.png\n", p = picture.display());
+        let placements: Vec<(String, Placement)> = parse_hyprpaper(&text).into_iter().map(|(output, wallpaper)| (output, wallpaper.placement)).collect();
+        assert_eq!(
+            placements,
+            vec![("DP-1".into(), Placement::Fit), ("DP-2".into(), Placement::Tile), ("DP-3".into(), Placement::Fill)]
+        );
+    }
+
+    /// Item 3: a picture changed in place is a different wallpaper, so its reading is kept under another name.
+    #[test]
+    fn changed_file_is_a_new_wallpaper() {
+        let picture = in_temp("changed.png");
+        std::fs::write(&picture, b"first").unwrap();
+        let before = Wallpaper::new(picture.clone(), Placement::Fill, [0.0; 3]).unwrap();
+        std::fs::write(&picture, b"second, longer").unwrap();
+        let after = Wallpaper::new(picture.clone(), Placement::Fill, [0.0; 3]).unwrap();
+        assert_ne!(before, after);
+        assert_ne!(before.kept((1920, 1080), 1.0), after.kept((1920, 1080), 1.0));
+    }
+
+    #[test]
+    fn missing_file_is_no_wallpaper() {
+        assert!(Wallpaper::new(in_temp("never-written.png"), Placement::Fill, [0.0; 3]).is_none());
+    }
+
+    #[test]
+    fn centred_picture_sits_over_fill_colour() {
+        let path = in_temp("centre.png");
+        image::RgbImage::from_pixel(2, 2, image::Rgb([255, 0, 0])).save(&path).unwrap();
+        let shown = shown(&path, Placement::Center, [0.0, 0.0, 1.0], 4, 4).unwrap();
+        let at = |x: usize, y: usize| &shown.pixels[(y * shown.width + x) * 4..(y * shown.width + x) * 4 + 3];
+        assert_eq!(at(0, 0), &[0, 0, 255]);
+        assert_eq!(at(1, 1), &[255, 0, 0]);
+        assert_eq!(at(2, 2), &[255, 0, 0]);
+        assert_eq!(at(3, 3), &[0, 0, 255]);
+    }
+
+    #[test]
+    fn tiled_picture_repeats() {
+        let path = in_temp("tile.png");
+        image::RgbImage::from_fn(2, 2, |x, y| image::Rgb([(x * 100 + y * 10) as u8, 0, 0])).save(&path).unwrap();
+        let shown = shown(&path, Placement::Tile, [0.0; 3], 4, 4).unwrap();
+        let at = |x: usize, y: usize| shown.pixels[(y * shown.width + x) * 4];
+        for y in 0..2 {
+            for x in 0..2 {
+                assert_eq!(at(x, y), at(x + 2, y));
+                assert_eq!(at(x, y), at(x, y + 2));
+            }
+        }
+    }
 }
